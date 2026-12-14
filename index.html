@@ -40,6 +40,8 @@
         .auth-link-btn{background:none;border:none;color:#2980b9;font-size:12.5px;font-weight:700;cursor:pointer;padding:2px 0;text-decoration:none}
         .auth-link-btn:hover{text-decoration:underline;color:#1f618d}
         .auth-desc{font-size:12.5px;color:#64748b;margin:0 0 14px 0;line-height:1.45}
+        .auth-showpass{display:flex;align-items:center;gap:6px;font-size:12px;color:#555;margin:-6px 0 14px 0;cursor:pointer;user-select:none}
+        .auth-showpass input{width:auto;margin:0;cursor:pointer}
         .auth-msg{font-size:13px;margin-top:12px;font-weight:700;line-height:1.4;border-radius:6px;padding:8px 10px;display:none}
         .auth-msg.error{display:block;color:#b91c1c;background:#fef2f2;border:1px solid #fecaca}
         .auth-msg.success{display:block;color:#15803d;background:#f0fdf4;border:1px solid #bbf7d0}
@@ -161,6 +163,10 @@
         <p id="resetAccountInfo" class="auth-desc">Masukkan password baru untuk akun Anda (minimal 6 karakter).</p>
         <div class="form-group"><input type="password" id="reset_new_pass" placeholder="Password Baru (min. 6 karakter)" onkeydown="if(event.key==='Enter')doUpdatePassword()"></div>
         <div class="form-group"><input type="password" id="reset_confirm_pass" placeholder="Konfirmasi Password Baru" onkeydown="if(event.key==='Enter')doUpdatePassword()"></div>
+        <label class="auth-showpass">
+            <input type="checkbox" id="chkShowResetPass" onchange="toggleResetPassVisibility()">
+            <span>Tampilkan password</span>
+        </label>
         <button id="btnUpdatePass" class="btn btn-green" style="width:100%;padding:14px" onclick="doUpdatePassword()">💾 Simpan Password Baru</button>
         <button type="button" class="btn btn-gray" style="width:100%;padding:11px;margin-top:10px" onclick="cancelResetPassword()">✖ Batal & Kembali ke Login</button>
     </div>
@@ -481,6 +487,7 @@ const SUPABASE_URL = "https://adlsyyualatelwwkftyf.supabase.co";
 const SUPABASE_KEY = "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBhYmFzZSIsInJlZiI6ImFkbHN5eXVhbGF0ZWx3d2tmdHlmIiwicm9sZSI6ImFub24iLCJpYXQiOjE3NzEwMDY3MzcsImV4cCI6MjA4NjU4MjczN30.QG7BL1d5OORWX6U6TGvz5-1IgjjsT8xexGUwwKM8AH4"; 
 const GAS_URL = "https://script.google.com/macros/s/AKfycbzawrmXfczNV3UbEIx9INw6S0_AmqYjZQTofWZBY-TNwSX4mTO3hdKe9uqlRAhjhBzU/exec";
 const WILAYAH_API = "https://www.emsifa.com/api-wilayah-indonesia/api";
+const PRODUCTION_URL = "https://geanicev.github.io/Dashboard-Map/";
 
 const ALL_MODE_CHUNK = 150;
 let excelJsPromise = null;
@@ -595,7 +602,7 @@ const els = {};
 function cacheDOM() {
     const ids = [
         "loginContainer","loginFormView","forgotFormView","resetFormView","forgot_email","btnSendReset",
-        "resetAccountInfo","reset_new_pass","reset_confirm_pass","btnUpdatePass",
+        "resetAccountInfo","reset_new_pass","reset_confirm_pass","chkShowResetPass","btnUpdatePass",
         "mainDashboard","userGreeting","status","loading","dataTable","controlsBar",
         "tableFooterInfo","tableBody","pageInfo","btnPrev","btnNext","searchInput","filterStatus","filterCoord","coordAlertBar",
         "itemsPerPage","loadMoreBar","btnLoadMoreRows","formTitle","add_id_group","edit_id_group","inp_prov","inp_kota","inp_kec",
@@ -667,10 +674,23 @@ window.onload = async function() {
     cacheDOM();
     const rawHash = window.location.hash || "";
     const rawSearch = window.location.search || "";
-    const isRecoveryUrl = rawHash.includes("type=recovery") || rawSearch.includes("type=recovery");
+    const hashParams = new URLSearchParams(rawHash.replace(/^#/, ""));
+    const searchParams = new URLSearchParams(rawSearch);
+
+    const isRecoveryUrl =
+        hashParams.get("type") === "recovery" ||
+        searchParams.get("type") === "recovery" ||
+        rawHash.includes("type=recovery") ||
+        rawSearch.includes("type=recovery");
     const authUrlError = getUrlAuthError();
 
-    supabaseClient = supabase.createClient(SUPABASE_URL, SUPABASE_KEY);
+    supabaseClient = supabase.createClient(SUPABASE_URL, SUPABASE_KEY, {
+        auth: {
+            detectSessionInUrl: true,
+            persistSession: true,
+            flowType: "implicit"
+        }
+    });
 
     supabaseClient.auth.onAuthStateChange((event, session) => {
         if (event === "PASSWORD_RECOVERY") {
@@ -681,23 +701,67 @@ window.onload = async function() {
 
     if (authUrlError) {
         clearAuthUrlParams();
-        openLoginScreen();
-        setAuthMessage("❌ Link reset password tidak valid atau sudah kadaluarsa. Silakan ajukan reset ulang.", "error");
+        els.mainDashboard.style.display = "none";
+        els.loginContainer.style.display = "block";
+        switchLoginView("forgot");
+        setAuthMessage("❌ Link reset password tidak valid atau sudah kadaluarsa. Silakan masukkan email untuk meminta link baru.", "error");
         return;
     }
 
-    const { data: { session } } = await supabaseClient.auth.getSession();
-
-    if (isPasswordRecoveryMode || isRecoveryUrl) {
+    if (isRecoveryUrl || isPasswordRecoveryMode) {
         isPasswordRecoveryMode = true;
-        if (session) {
-            openResetPasswordScreen(session.user ? session.user.email : "");
+        let activeSession = null;
+
+        const { data: { session } } = await supabaseClient.auth.getSession();
+        activeSession = session;
+
+        // Fallback baca token langsung dari hash URL (#access_token & #refresh_token)
+        if (!activeSession) {
+            const access_token = hashParams.get("access_token");
+            const refresh_token = hashParams.get("refresh_token");
+            if (access_token && refresh_token) {
+                const { data: setRes } = await supabaseClient.auth.setSession({ access_token, refresh_token });
+                activeSession = setRes ? setRes.session : null;
+            }
+        }
+
+        // Fallback jika memakai format ?token_hash=...&type=recovery
+        if (!activeSession && searchParams.get("token_hash")) {
+            const { data: otpRes } = await supabaseClient.auth.verifyOtp({
+                token_hash: searchParams.get("token_hash"),
+                type: "recovery"
+            });
+            activeSession = otpRes ? otpRes.session : null;
+        }
+
+        if (activeSession) {
+            openResetPasswordScreen(activeSession.user ? activeSession.user.email : "");
         } else {
-            openLoginScreen();
-            setAuthMessage("❌ Sesi reset password tidak ditemukan atau sudah kadaluarsa. Silakan minta link baru.", "error");
+            isPasswordRecoveryMode = false;
+            clearAuthUrlParams();
+            els.mainDashboard.style.display = "none";
+            els.loginContainer.style.display = "block";
+            switchLoginView("forgot");
+            setAuthMessage("❌ Sesi reset password tidak ditemukan atau link sudah kadaluarsa. Silakan kirim ulang link baru.", "error");
         }
         return;
     }
+
+    // Fallback jika Supabase mengirim PKCE ?code=...
+    const authCode = searchParams.get("code");
+    if (authCode) {
+        const { data: codeRes, error: codeErr } = await supabaseClient.auth.exchangeCodeForSession(authCode);
+        clearAuthUrlParams();
+        if (isPasswordRecoveryMode) return;
+        if (!codeErr && codeRes && codeRes.session) {
+            isPasswordRecoveryMode = true;
+            openResetPasswordScreen(codeRes.session.user ? codeRes.session.user.email : "");
+            return;
+        }
+    }
+
+    const { data: { session } } = await supabaseClient.auth.getSession();
+    if (isPasswordRecoveryMode) return;
 
     if (session) {
         isLoggedIn = true;
@@ -1019,6 +1083,13 @@ function setAuthMessage(text, type) {
     els.loginError.className = "auth-msg " + (type === "success" ? "success" : "error");
 }
 
+function toggleResetPassVisibility() {
+    const show = !!(els.chkShowResetPass && els.chkShowResetPass.checked);
+    const inputType = show ? "text" : "password";
+    if (els.reset_new_pass) els.reset_new_pass.type = inputType;
+    if (els.reset_confirm_pass) els.reset_confirm_pass.type = inputType;
+}
+
 function switchLoginView(mode) {
     setAuthMessage("");
     els.loginFormView.style.display = mode === "login" ? "block" : "none";
@@ -1035,6 +1106,8 @@ function switchLoginView(mode) {
     } else if (mode === "reset") {
         els.reset_new_pass.value = "";
         els.reset_confirm_pass.value = "";
+        if (els.chkShowResetPass) els.chkShowResetPass.checked = false;
+        toggleResetPassVisibility();
         els.btnUpdatePass.innerText = "💾 Simpan Password Baru";
         els.btnUpdatePass.disabled = false;
         if (els.reset_new_pass) els.reset_new_pass.focus();
@@ -1073,10 +1146,9 @@ async function doForgotPassword() {
     setAuthMessage("");
 
     try {
-        const options = /^https?:$/i.test(window.location.protocol)
-            ? { redirectTo: window.location.origin + window.location.pathname }
-            : {};
-        const { error } = await supabaseClient.auth.resetPasswordForEmail(email, options);
+        const { error } = await supabaseClient.auth.resetPasswordForEmail(email, {
+            redirectTo: PRODUCTION_URL
+        });
         if (error) throw error;
         setAuthMessage(`✅ Link reset password telah dikirim ke ${email}. Silakan periksa Inbox atau folder Spam Anda.`, "success");
     } catch (err) {
